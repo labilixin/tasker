@@ -125,6 +125,10 @@ public enum TaskerError: LocalizedError, Equatable {
     case duplicatePriority
     case invalidPriorityColor
     case priorityNotFound
+    case reportNotFound
+    case reportAlreadyExists
+    case reportChanged
+    case emptyReport
 
     public var errorDescription: String? {
         switch self {
@@ -143,6 +147,10 @@ public enum TaskerError: LocalizedError, Equatable {
         case .duplicatePriority: return "优先级名称已存在。"
         case .invalidPriorityColor: return "请选择有效的优先级颜色。"
         case .priorityNotFound: return "该优先级已不存在。"
+        case .reportNotFound: return "该报告已不存在。"
+        case .reportAlreadyExists: return "此周期和分类已有报告，请从历史报告打开后编辑。"
+        case .reportChanged: return "报告已在其他窗口中修改。请先复制草稿，点击「还原已保存」后再编辑。"
+        case .emptyReport: return "报告内容不能为空。"
         }
     }
 }

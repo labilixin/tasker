@@ -22,15 +22,16 @@ public final class TaskStore {
         self.readOnly = readOnly
         if readOnly {
             let version = try Self.version(db)
-            guard (1...3).contains(version) else { throw TaskerError.unsupportedVersion(version) }
+            guard (1...4).contains(version) else { throw TaskerError.unsupportedVersion(version) }
         } else {
             try db.script("PRAGMA foreign_keys = ON")
             try db.transaction(writing: true) {
                 let version = try Self.version(db)
-                guard (0...3).contains(version) else { throw TaskerError.unsupportedVersion(version) }
+                guard (0...4).contains(version) else { throw TaskerError.unsupportedVersion(version) }
                 if version == 0 { try db.script(Self.schema) }
                 if version < 2 { try db.script(Self.priorityMigration) }
                 if version < 3 { try db.script(Self.taskDatesMigration) }
+                if version < 4 { try db.script(Self.reportsMigration) }
             }
         }
     }
@@ -51,27 +52,175 @@ public final class TaskStore {
         try read { try loadTask(id) }
     }
 
-    public func activity(fromMilliseconds: Int64, toMilliseconds: Int64, scope: TaskScope = .all) throws -> [TaskEvent] {
+    public func savedReports() throws -> [SavedTaskReport] {
         try read {
-            var sql = """
-                SELECT id, task_id, occurred_at, kind, title, category_id, category_name,
-                       progress_before, progress_after, changed_fields
-                FROM task_events WHERE occurred_at >= ? AND occurred_at < ?
-                """
-            var args: [SQLValue] = [.integer(fromMilliseconds), .integer(toMilliseconds)]
-            Self.addScope(scope, column: "category_id", sql: &sql, args: &args)
-            return try db.query(sql + " ORDER BY occurred_at, id", args) { row in
-                guard let id = row.integer(0), let taskID = try row.uuid(1),
-                      let occurredAt = row.integer(2), let kind = row.text(3).flatMap(TaskEvent.Kind.init),
-                      let title = row.text(4) else { throw TaskerError.database("活动数据不完整") }
-                return TaskEvent(
-                    id: id, taskID: taskID, occurredAt: Date(timeIntervalSince1970: Double(occurredAt) / 1_000),
-                    kind: kind, title: title, categoryID: try row.uuid(5), categoryName: row.text(6),
-                    progressBefore: row.integer(7).map(Int.init), progressAfter: row.integer(8).map(Int.init),
-                    changedFields: try row.text(9).map { try JSONDecoder().decode([String].self, from: Data($0.utf8)) }
-                )
-            }
+            if try Self.version(db) < 4 { return [] }
+            return try db.query(Self.reportQuery + " ORDER BY updated_at DESC, id", decode: Self.decodeReport)
         }
+    }
+
+    public func savedReport(for context: TaskReportContext) throws -> SavedTaskReport? {
+        try read { try loadReport(for: context) }
+    }
+
+    public func saveReport(_ draft: TaskReportDraft) throws -> SavedTaskReport {
+        guard !draft.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw TaskerError.emptyReport
+        }
+        return try writeTransaction {
+            let existing = try loadReport(for: draft.context)
+            if let original = draft.savedReport {
+                guard let existing, original.id == existing.id else { throw TaskerError.reportNotFound }
+                guard original == existing else { throw TaskerError.reportChanged }
+                guard draft.hasUnsavedChanges else { return existing }
+                let timestamp = try Self.milliseconds(now(), rounding: .down)
+                try db.run("UPDATE reports SET content = ?, updated_at = ? WHERE id = ?",
+                           [.text(draft.content), .integer(timestamp), SQLValue(existing.id)])
+            } else {
+                guard existing == nil else { throw TaskerError.reportAlreadyExists }
+                let context = draft.context
+                let timestamp = try Self.milliseconds(now(), rounding: .down)
+                try db.run("""
+                    INSERT INTO reports (id, report_key, period, starts_at, ends_at, time_zone, scope_key,
+                                         scope_name, content, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """, [
+                        SQLValue(UUID()), .text(context.key), .text(context.period.rawValue),
+                        .integer(try Self.milliseconds(context.interval.start)),
+                        .integer(try Self.milliseconds(context.interval.end)),
+                        .text(context.timeZone.identifier), .text(context.scope.preferenceKey),
+                        .text(context.scopeName), .text(draft.content), .integer(timestamp), .integer(timestamp)
+                    ])
+            }
+            guard let saved = try loadReport(for: draft.context) else { throw TaskerError.reportNotFound }
+            return saved
+        }
+    }
+
+    private func loadReport(for context: TaskReportContext) throws -> SavedTaskReport? {
+        if try Self.version(db) < 4 { return nil }
+        return try db.query(Self.reportQuery + " WHERE report_key = ?", [.text(context.key)],
+                            decode: Self.decodeReport).first
+    }
+
+    private static let reportQuery = """
+        SELECT id, period, starts_at, ends_at, time_zone, scope_key, scope_name, content, created_at, updated_at
+        FROM reports
+        """
+
+    private static func decodeReport(_ row: Statement) throws -> SavedTaskReport {
+        guard let id = try row.uuid(0), let period = row.text(1).flatMap(TaskReportPeriod.init(rawValue:)),
+              let start = row.integer(2), let end = row.integer(3),
+              let zone = row.text(4).flatMap(TimeZone.init(identifier:)),
+              let scope = row.text(5).flatMap(TaskScope.init(preferenceKey:)),
+              let scopeName = row.text(6), let content = row.text(7),
+              let createdAt = row.integer(8), let updatedAt = row.integer(9) else {
+            throw TaskerError.database("报告数据不完整")
+        }
+        let context = try TaskReportContext(period: period,
+                                           date: Date(timeIntervalSince1970: Double(start) / 1_000),
+                                           timeZone: zone, scope: scope, scopeName: scopeName)
+        guard context.interval.end == Date(timeIntervalSince1970: Double(end) / 1_000) else {
+            throw TaskerError.database("报告周期无效")
+        }
+        return SavedTaskReport(id: id, context: context, content: content,
+                               createdAt: Date(timeIntervalSince1970: Double(createdAt) / 1_000),
+                               updatedAt: Date(timeIntervalSince1970: Double(updatedAt) / 1_000))
+    }
+
+    public func activity(fromMilliseconds: Int64, toMilliseconds: Int64, scope: TaskScope = .all) throws -> [TaskEvent] {
+        try read { try loadActivity(fromMilliseconds: fromMilliseconds, toMilliseconds: toMilliseconds, scope: scope) }
+    }
+
+    public func report(_ period: TaskReportPeriod, containing date: Date, timeZone: TimeZone = .current,
+                       scope: TaskScope = .all) throws -> TaskReport {
+        guard let interval = period.interval(containing: date, timeZone: timeZone) else {
+            throw TaskerError.invalidTaskDate
+        }
+        let start = try Self.milliseconds(interval.start)
+        let end = try Self.milliseconds(interval.end)
+        func isInPeriod(_ date: Date?) -> Bool {
+            guard let date else { return false }
+            return date >= interval.start && date < interval.end
+        }
+
+        let entries = try read {
+            let activity = try loadActivity(fromMilliseconds: start, toMilliseconds: end, scope: .all)
+            let byTask = Dictionary(grouping: activity, by: \.taskID)
+            return try loadTasks().compactMap { task -> TaskReport.Entry? in
+                let events = byTask[task.id, default: []]
+                let matchesActivity = events.contains { scope.includes($0.categoryID) }
+                let completedInPeriod = isInPeriod(task.completedAt)
+                let matchesDates = (isInPeriod(task.createdAt) || completedInPeriod)
+                    && scope.includes(task.details.categoryID)
+                guard matchesActivity || matchesDates else { return nil }
+
+                let title = events.last?.title ?? task.details.title
+                let lastCompletion = events.last { $0.progressAfter == 100 }?.occurredAt
+                if completedInPeriod {
+                    // A manually corrected completion date can predate the event that logged it.
+                    return TaskReport.Entry(title: title, progress: 100, completedAt: task.completedAt,
+                                            reopenedAfter: nil)
+                }
+
+                let nextProgress = try progressBeforeFirstChange(task.id, atOrAfter: end)
+                let progress = nextProgress ?? task.progress
+                let completedAt: Date?
+                if progress == 100 {
+                    if nextProgress == nil { completedAt = task.completedAt }
+                    else { completedAt = try lastCompletion ?? completionBefore(task.id, end: end) }
+                } else {
+                    completedAt = nil
+                }
+                return TaskReport.Entry(title: title, progress: progress, completedAt: completedAt,
+                                        reopenedAfter: progress < 100 ? lastCompletion : nil)
+            }
+        }.sorted { lhs, rhs in
+            let lhsCompletion = lhs.completedAt ?? .distantPast
+            let rhsCompletion = rhs.completedAt ?? .distantPast
+            if lhsCompletion != rhsCompletion { return lhsCompletion > rhsCompletion }
+            return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
+        }
+        return TaskReport(period: period, interval: interval, entries: entries, timeZone: timeZone)
+    }
+
+    private func loadActivity(fromMilliseconds: Int64, toMilliseconds: Int64, scope: TaskScope) throws -> [TaskEvent] {
+        var sql = """
+            SELECT id, task_id, occurred_at, kind, title, category_id, category_name,
+                   progress_before, progress_after, changed_fields
+            FROM task_events WHERE occurred_at >= ? AND occurred_at < ?
+            """
+        var args: [SQLValue] = [.integer(fromMilliseconds), .integer(toMilliseconds)]
+        Self.addScope(scope, column: "category_id", sql: &sql, args: &args)
+        return try db.query(sql + " ORDER BY occurred_at, id", args) { row in
+            guard let id = row.integer(0), let taskID = try row.uuid(1),
+                  let occurredAt = row.integer(2), let kind = row.text(3).flatMap(TaskEvent.Kind.init),
+                  let title = row.text(4) else { throw TaskerError.database("活动数据不完整") }
+            return TaskEvent(
+                id: id, taskID: taskID, occurredAt: Date(timeIntervalSince1970: Double(occurredAt) / 1_000),
+                kind: kind, title: title, categoryID: try row.uuid(5), categoryName: row.text(6),
+                progressBefore: row.integer(7).map(Int.init), progressAfter: row.integer(8).map(Int.init),
+                changedFields: try row.text(9).map { try JSONDecoder().decode([String].self, from: Data($0.utf8)) }
+            )
+        }
+    }
+
+    private func progressBeforeFirstChange(_ id: UUID, atOrAfter end: Int64) throws -> Int? {
+        // The first later change's previous value is the progress at the end of the period.
+        try db.query("""
+            SELECT progress_before FROM task_events
+            WHERE task_id = ? AND occurred_at >= ? AND kind = 'progress_changed'
+            ORDER BY occurred_at, id LIMIT 1
+            """, [SQLValue(id), .integer(end)]) { $0.integer(0).map(Int.init) }.first ?? nil
+    }
+
+    private func completionBefore(_ id: UUID, end: Int64) throws -> Date? {
+        let time = try db.query("""
+            SELECT occurred_at FROM task_events
+            WHERE task_id = ? AND occurred_at < ? AND kind = 'progress_changed' AND progress_after = 100
+            ORDER BY occurred_at DESC, id DESC LIMIT 1
+            """, [SQLValue(id), .integer(end)]) { $0.integer(0) }.first ?? nil
+        return time.map { Date(timeIntervalSince1970: Double($0) / 1_000) }
     }
 
     public func createTask(_ details: TaskDetails) throws -> TaskSnapshot {
@@ -336,7 +485,7 @@ public final class TaskStore {
     }
 
     private func taskQuery() throws -> String {
-        let version = try readOnly ? Self.version(db) : 3
+        let version = try readOnly ? Self.version(db) : 4
         let priorityColumn = version == 1 ? "NULL" : "t.priority_id"
         let dateColumns = version < 3 ? Self.legacyTaskDates : "t.created_at, t.completed_at"
         return """
@@ -487,5 +636,23 @@ public final class TaskStore {
         ALTER TABLE tasks ADD COLUMN completed_at INTEGER;
         UPDATE tasks AS t SET (created_at, completed_at) = (\(legacyTaskDates));
         PRAGMA user_version = 3;
+        """
+
+    private static let reportsMigration = """
+        CREATE TABLE reports (
+            id TEXT PRIMARY KEY NOT NULL,
+            report_key TEXT NOT NULL UNIQUE,
+            period TEXT NOT NULL CHECK (period IN ('日报', '周报', '季报')),
+            starts_at INTEGER NOT NULL,
+            ends_at INTEGER NOT NULL CHECK (ends_at > starts_at),
+            time_zone TEXT NOT NULL,
+            scope_key TEXT NOT NULL,
+            scope_name TEXT NOT NULL,
+            content TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX reports_updated ON reports(updated_at DESC);
+        PRAGMA user_version = 4;
         """
 }

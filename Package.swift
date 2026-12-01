@@ -12,6 +12,7 @@ let package = Package(
         .target(name: "TaskerCore", linkerSettings: [.linkedLibrary("sqlite3")]),
         .executableTarget(name: "TaskerApp", dependencies: ["TaskerCore"]),
         .executableTarget(name: "TaskerCLI", dependencies: ["TaskerCore"]),
-        .testTarget(name: "TaskerCoreTests", dependencies: ["TaskerCore"])
+        .testTarget(name: "TaskerCoreTests", dependencies: ["TaskerCore"]),
+        .testTarget(name: "TaskerAppTests", dependencies: ["TaskerApp", "TaskerCore"])
     ]
 )

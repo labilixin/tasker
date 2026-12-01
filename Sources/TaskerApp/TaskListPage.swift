@@ -36,12 +36,22 @@ struct TaskListPage: View {
                     .fixedSize(horizontal: true, vertical: false)
                     .disabled(!model.isReady)
                     .focused($newButtonFocused)
+                    Button("生成报告", action: model.startReport)
+                        .panelButton()
+                        .fixedSize()
+                        .disabled(!model.isReady)
                     Button { model.showMoreMenu.toggle() } label: {
                         Image(systemName: "ellipsis").font(.system(size: 13, weight: .semibold))
                     }
                     .panelButton(shape: .circle)
                     .accessibilityLabel("更多")
-                    PanelWindowButtons(model: model)
+                    PanelPinButton(model: model)
+                    Button { model.onClosePanel?() } label: {
+                        Image(systemName: "xmark").font(.system(size: 13, weight: .semibold))
+                    }
+                    .panelButton(shape: .circle)
+                    .accessibilityLabel("关闭窗口")
+                    .help("关闭窗口")
                 }
             }
             VStack(spacing: 0) {

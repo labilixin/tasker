@@ -50,6 +50,8 @@ struct TaskerPanel: View {
                 CategoryPage(model: model)
             case .priorities:
                 PriorityPage(model: model)
+            case .report:
+                TaskReportPage(workspace: model.reportWorkspace, close: model.showList)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -69,6 +71,8 @@ struct TaskerPanel: View {
                 model.startCreate()
             }
             .disabled(!model.isReady)
+            menuButton("历史报告", icon: "clock.arrow.circlepath", action: model.startReportHistory)
+                .disabled(!model.isReady)
             if let status = model.listShortcutError {
                 menuButton("隐藏菜单栏图标", icon: "checkmark.square") {}
                     .disabled(true)
@@ -164,29 +168,22 @@ struct PanelHeader<Trailing: View>: View {
     }
 }
 
-struct PanelWindowButtons: View {
+struct PanelPinButton: View {
     @ObservedObject var model: TaskerModel
 
     var body: some View {
         let pinned = model.isPanelPinned
         let pinLabel = pinned ? "取消置顶" : "置顶"
-        HStack(spacing: 9) {
-            Button(action: model.togglePanelPin) {
-                Image(systemName: pinned ? "pin.fill" : "pin")
-                    .font(.system(size: 13, weight: .semibold))
-            }
-            .panelButton(prominent: pinned, shape: .circle)
-            .accessibilityLabel(pinLabel)
-            .help(pinLabel)
-            Button { model.onClosePanel?() } label: {
-                Image(systemName: "xmark").font(.system(size: 13, weight: .semibold))
-            }
-            .panelButton(shape: .circle)
-            .accessibilityLabel("关闭窗口")
-            .help("关闭窗口")
+        Button(action: model.togglePanelPin) {
+            Image(systemName: pinned ? "pin.fill" : "pin")
+                .font(.system(size: 13, weight: .semibold))
         }
+        .panelButton(prominent: pinned, shape: .circle)
+        .accessibilityLabel(pinLabel)
+        .help(pinLabel)
     }
 }
+
 
 private struct WindowDragRegion: NSViewRepresentable {
     func makeNSView(context: Context) -> DragView { DragView() }

@@ -157,6 +157,7 @@ import Testing
         }()
         let legacy = try SQLite(url: url, readOnly: false)
         try legacy.script("""
+            DROP TABLE reports;
             ALTER TABLE tasks DROP COLUMN created_at;
             ALTER TABLE tasks DROP COLUMN completed_at;
             PRAGMA user_version = 2;
@@ -257,6 +258,58 @@ import Testing
         #expect(TaskSortRule.sorted(tasks, by: [TaskSortRule(.creationTime, .ignored)],
                                     priorities: priorities).map(\.id) == tasks.map(\.id))
     }
+}
+
+@Test func reportsKeepPeriodStatusAndUseSavedCompletionTime() throws {
+    try withDatabase { url in
+        let iso = ISO8601DateFormatter()
+        func date(_ value: String) throws -> Date { try #require(iso.date(from: value + "+08:00")) }
+        let zone = try #require(TimeZone(identifier: "Asia/Shanghai"))
+        let sunday = try date("2026-11-15T18:00:00")
+        let monday = try date("2026-11-16T00:00:00")
+        var time = try date("2026-11-15T10:00:00")
+        let store = try TaskStore(url: url, now: { time })
+        let work = try #require(store.createCategory(name: "工作").categories.first)
+        let review = try add("核对数据", to: store, category: work.id)
+        _ = try add("另一分类的任务", to: store)
+        _ = try store.setProgress(id: review, progress: 60)
+        time = sunday
+        _ = try store.setProgress(id: review, progress: 100)
+        let correctedTime = sunday.addingTimeInterval(-1_800)
+        _ = try store.updateTask(id: review, details: store.task(id: review).details, completedAt: correctedTime)
+        let corrected = try store.report(.day, containing: sunday, timeZone: zone, scope: .category(work.id))
+        #expect(corrected.text(scopeName: "工作").contains("核对数据｜已完成｜完成时间：2026-11-15 17:30"))
+        #expect(corrected.entries.count == 1)
+
+        time = monday
+        _ = try store.setProgress(id: review, progress: 80)
+        let previousWeek = try store.report(.week, containing: sunday, timeZone: zone, scope: .category(work.id))
+        #expect(previousWeek.entries.map(\.progress) == [100])
+        #expect(previousWeek.entries.first?.completedAt == sunday)
+        #expect(previousWeek.text(scopeName: "工作").contains("日期：2026-11-09 至 2026-11-15"))
+        let newWeek = try store.report(.week, containing: monday, timeZone: zone)
+        #expect(newWeek.entries.map(\.progress) == [80])
+        let quarter = try store.report(.quarter, containing: monday, timeZone: zone)
+        #expect(quarter.entries.count == 2)
+        #expect(quarter.text(scopeName: "全部").contains("日期：2026-10-01 至 2026-12-31"))
+        #expect(quarter.text(scopeName: "全部").contains("核对数据｜进行中（80%）｜曾于 2026-11-15 18:00 完成，后重新打开"))
+
+        let empty = try store.report(.day, containing: monday.addingTimeInterval(86_400), timeZone: zone)
+        #expect(empty.text(scopeName: "全部").contains("本期暂无任务记录。"))
+    }
+}
+
+@Test func reportPeriodsFollowLocalCalendarAcrossClockAndYearChanges() throws {
+    let iso = ISO8601DateFormatter()
+    let zone = try #require(TimeZone(identifier: "America/Los_Angeles"))
+    let daylightSavingDay = try #require(iso.date(from: "2026-03-08T20:00:00Z"))
+    let day = try #require(TaskReportPeriod.day.interval(containing: daylightSavingDay, timeZone: zone))
+    #expect(day.duration == 23 * 3_600)
+
+    let newYear = try #require(iso.date(from: "2026-01-01T20:00:00Z"))
+    let week = try #require(TaskReportPeriod.week.interval(containing: newYear, timeZone: zone))
+    #expect(iso.string(from: week.start) == "2025-12-29T08:00:00Z")
+    #expect(iso.string(from: week.end) == "2026-01-05T08:00:00Z")
 }
 
 private func add(_ title: String, to store: TaskStore, category: UUID? = nil) throws -> UUID {

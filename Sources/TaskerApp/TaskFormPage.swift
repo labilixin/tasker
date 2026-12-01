@@ -10,15 +10,15 @@ struct TaskFormPage: View {
         VStack(spacing: 0) {
             PanelHeader(title: taskID == nil ? "新建任务" : "任务详情", draggable: true) {
                 if taskID == nil {
-                    PanelWindowButtons(model: model)
-                } else {
-                    Button(action: model.cancelTaskForm) {
-                        Image(systemName: "xmark").font(.system(size: 13, weight: .semibold))
-                    }
-                    .panelButton(shape: .circle)
-                    .accessibilityLabel("关闭表单")
-                    .help("关闭表单")
+                    PanelPinButton(model: model)
                 }
+                let closeLabel = taskID == nil ? "返回上一级" : "关闭表单"
+                Button(action: taskID == nil ? model.returnFromCreate : model.cancelTaskForm) {
+                    Image(systemName: "xmark").font(.system(size: 13, weight: .semibold))
+                }
+                .panelButton(shape: .circle)
+                .accessibilityLabel(closeLabel)
+                .help(closeLabel)
             }
             Divider()
             ScrollView {

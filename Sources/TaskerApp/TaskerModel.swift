@@ -5,7 +5,7 @@ import TaskerCore
 @MainActor
 final class TaskerModel: ObservableObject {
     enum Page: Equatable {
-        case list, create, details(UUID), categories, priorities
+        case list, create, details(UUID), categories, priorities, report
     }
 
     enum BrowseMode {
@@ -59,6 +59,8 @@ final class TaskerModel: ObservableObject {
     @Published var createShortcutError: Int32?
     @Published var focusRequest = 0
 
+    let reportWorkspace = TaskReportWorkspace()
+
     var onPageChanged: (() -> Void)?
     var onIconVisibilityChanged: (() -> Void)?
     var onPanelPinChanged: (() -> Void)?
@@ -68,6 +70,7 @@ final class TaskerModel: ObservableObject {
     private let defaults = UserDefaults.standard
     private var completedPreferences: [String: Bool]
     private var store: TaskStore?
+    private var createReturnPage: Page = .list
     private var hasCreateDraft = false
 
     init() {
@@ -191,8 +194,13 @@ final class TaskerModel: ObservableObject {
         }
         showMoreMenu = false
         confirmation = nil
+        if page != .create { createReturnPage = page }
         page = .create
         focusRequest += 1
+    }
+
+    func returnFromCreate() {
+        page = createReturnPage
     }
 
     func togglePanelPin() {
@@ -218,6 +226,34 @@ final class TaskerModel: ObservableObject {
         showMoreMenu = false
         errorMessage = nil
         page = .priorities
+    }
+
+    func startReport() {
+        guard isReady, let store else { return }
+        showMoreMenu = false
+        reportWorkspace.openEditor(store: store, scope: scope, scopeName: reportScopeName,
+                                   date: browseMode == .calendar ? calendarDate ?? .now : .now)
+        page = .report
+    }
+
+    func startReportHistory() {
+        guard isReady, let store else { return }
+        showMoreMenu = false
+        // Prepare a selection so the editor is also available when history is opened first.
+        if reportWorkspace.context == nil {
+            reportWorkspace.openEditor(store: store, scope: scope, scopeName: reportScopeName,
+                                       date: browseMode == .calendar ? calendarDate ?? .now : .now)
+        }
+        reportWorkspace.openHistory(store: store)
+        page = .report
+    }
+
+    private var reportScopeName: String {
+        switch scope {
+        case .all: return "全部"
+        case .uncategorized: return "未分类"
+        case let .category(id): return categories.first { $0.id == id }?.name ?? "未命名分类"
+        }
     }
 
     func cancelTaskForm() {
@@ -316,6 +352,7 @@ final class TaskerModel: ObservableObject {
     func escape() {
         if showMoreMenu { showMoreMenu = false }
         else if confirmation != nil { confirmation = nil }
+        else if page == .report { showList() }
         else { onClosePanel?() }
     }
 

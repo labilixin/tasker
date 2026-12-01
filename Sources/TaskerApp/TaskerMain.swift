@@ -142,7 +142,7 @@ private final class TaskerController: NSObject, NSApplicationDelegate {
         let width = min(552, bounds.width - 24)
         let preferredHeight: CGFloat
         switch model.page {
-        case .list, .categories, .priorities: preferredHeight = 644
+        case .list, .categories, .priorities, .report: preferredHeight = 644
         case .create, .details: preferredHeight = 592
         }
         let height = min(preferredHeight, bounds.height - 24)
